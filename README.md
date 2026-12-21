@@ -4,7 +4,7 @@ Play GTA VI as your idol. Mega Idol Converter turns idol 3D model packs that **y
 game, so that Lucia can play as them. Put the packs in a folder, double-click one file, done.
 
 **[Download the latest version](https://github.com/alphacasualtv/mega-idol-converter/releases/latest)**
-(`Mega Idol Converter 1.0.zip`, 64 MB)
+(`Mega.Idol.Converter.1.0.zip`, 64 MB)
 
 No models and no game files are in this project. The converter changes your own copies, on your own PC, and nothing
 leaves your computer.
