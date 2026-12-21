@@ -1,0 +1,2 @@
+Put the model packs you downloaded into this folder: the .zip files as they came, or unpacked folders.
+Then double-click "Mega Idol Converter.bat" in the folder above. "READ ME.txt" there says the rest.

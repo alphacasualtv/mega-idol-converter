@@ -1,0 +1,106 @@
+MEGA IDOL CONVERTER 1.0
+=======================
+
+Makes idol 3D model packs ready for GTA VI, so that Lucia can play as them (the Pekora Love mod).
+So far it knows the four official Pipkin Pippa models.
+The models are not in this folder. You download the packs yourself, and this tool changes your own copies on your own PC.
+
+
+WHAT YOU NEED
+-------------
+- Windows 10 or 11, 64-bit.
+- Your own copy of GTA VI for Xbox Series, version 1.0.2.1, running on VODKA. Start the game with it once before adding mods.
+- ViceHook 0.9.0 or newer in VODKA (it loads mods): https://github.com/0x000NULL/vicehook/releases
+- The Pippa packs (below).
+- Blender 5. If you do not have it, the tool offers to download a copy for itself (406 MB, free).
+Python and everything else it uses are in the "tools" folder already. Nothing is installed in Windows.
+
+
+THE PACKS
+---------
+The open Pipkin Pippa packs: 3D model & outfit by darlin(TM) / Wonderverse. The tool knows these four models:
+
+  In the game      File in the pack            Pack
+  Pippa            Pippa.vrm                   1  Pipkin Pippa v1.5 (base model)
+  Pippa Nurse      RabbitNursePippa.vrm        2  Rabbit Nurse + Bunny Barrage Pippa v1.0
+  Pippa Barrage    BunnyBarragePippa.vrm       2  Rabbit Nurse + Bunny Barrage Pippa v1.0
+  Pippa Sweater    BunnySweaterPippa.vrm       4  Bunny Sweater Pippa v1.1
+
+The download links are in darlin's release posts:
+  Bunny Barrage   https://x.com/darlin_ai/status/2118928015292076290
+  Rabbit Nurse    https://x.com/darlin_ai/status/2121587240732340588
+  Bunny Sweater   https://x.com/darlin_ai/status/2125982936210305208
+You do not need all of them: the tool converts the ones it finds. A newer version of a pack may not convert.
+
+
+HOW TO USE IT
+-------------
+1. Unpack this whole folder somewhere (not inside the game's folder).
+2. Put the packs into the folder "Put model packs here". The .zip files as you downloaded them are fine; unpacked
+   folders are fine too. (.rar or .7z: unpack them first.)
+3. Double-click "Mega Idol Converter.bat".
+   - It finds Blender, the game and VODKA by itself. When it cannot, it asks: drag the folder into the window and press Enter.
+   - Each model takes a minute or two.
+4. At the end it asks whether to put them into the game. Close the game first, then answer Y.
+5. Start the game and load a save (use a copy of your save the first time). F5 opens the menu. On "Lucia plays as",
+   Left and Right go through Lucia herself and every character. A newly picked one shows after a save is loaded.
+
+The finished files are in the folder "Converted" (one .character file per model). Answering N at step 4 leaves the game
+alone: copy them into VODKA's mods\Custom Characters yourself whenever you like.
+Running it again converts only what is new. "Mega Idol Converter.bat" --again converts everything once more.
+
+
+WHAT IT PUTS INTO THE GAME (only when you answer Y)
+---------------------------------------------------
+All of it goes into VODKA's "mods" folder. The game's own files are only read.
+  mods\Custom Characters\<name>.character     the characters
+  mods\Custom Characters\loader\              their loader (from VicePeds), if it is not there
+  mods\CustomCharacters.dll                   starts that loader, if it is not there
+  mods\vicerpf_mods.dll                       lets the game open changed files, if it is not there
+  mods\pekora-love.dll                        the mod: Lucia plays as a character (not put in beside another swap mod)
+A file of yours that it replaces is copied to "Converted\replaced <date>" first.
+
+
+WHAT TO EXPECT
+--------------
+- Faces do not move, and ears, hair, braids and skirts have no physics of their own.
+- The game's wardrobe does not fit them and is off.
+- The game draws nothing see-through: the parts of the models that were are cut along their outline or left out.
+- Pippa (the first pack) has no finger bones, so her hands stay open. The other three have them.
+- Pippa Barrage's gun turrets are part of her body: they do not move, and stick out through doors and car seats.
+- The textures are painted without light and shade; the game lights them itself, so they look flatter or shinier
+  than in the packs.
+- Story, voice, missions and fights stay Lucia's.
+
+
+TAKING IT OUT AGAIN
+-------------------
+One character: with the game closed, delete her .character file from mods\Custom Characters and start the game once.
+All of it: delete pekora-love.dll, pekora-love.ini, pekora-love.log and the .character files from mods, and start the
+game once. Then CustomCharacters.dll, vicerpf_mods.dll and the Custom Characters folder can go too, if no other mod
+uses them.
+
+
+WHEN SOMETHING GOES WRONG
+-------------------------
+"Converted\log.txt" holds everything the tools said. It has your folder names in it (and so your Windows user name):
+look through it before you send it to anybody.
+- "not here": the tool looks for the file names in the table above. Put the pack's .zip, or its unpacked folder,
+  into "Put model packs here".
+- "another version than this tool was made with": the pack was updated after this tool. It tries anyway.
+- The game's files step fails: the game must be version 1.0.2.1, and whole (packs.rpf is about 4.8 GB).
+- Nothing shows in the game: is ViceHook in VODKA? mods\pekora-love.log says what the mod did.
+- To make it ask for Blender, the game or VODKA again, delete tools\settings.json.
+
+
+CREDITS AND LICENCES
+--------------------
+Pippa: 3D model & outfit by darlin(TM) / Wonderverse; Pipkin Pippa is a character of Phase Connect. The packs' own
+terms apply to what you make with them: they ask for that credit when you share, and their VRM licence fields do not
+allow violent or sexual use. Read the README in each pack.
+Pekora Love (the mod, tools\mod): GPL-3.0-or-later; its source is in tools\mod\source.zip. Changed from the Protagonist
+Swap Mod alpha 2.2 by Sweet-Victory, after the pattern of Mandy Love by Cosatal.
+The character tools (tools\viceped): VicePeds by FrosttysBots, MIT, with vicerpf by Ethan Aldrich. Two values are
+changed here: the triangle limits in tools\zdd\build.py, and the shading map in tools\characters\outfit.py.
+Also in tools: Python, Pillow, Node.js and three.js. The licences are in tools\licences.
+Not made by, or connected with, Rockstar Games, Phase Connect, Wonderverse or darlin.

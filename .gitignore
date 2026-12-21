@@ -1,0 +1,23 @@
+# what a run of the converter makes
+Converted/
+work/
+settings.json
+__pycache__/
+*.pyc
+# only in the release zip
+converter/tools/python/
+converter/tools/node/
+converter/tools/blender/
+converter/tools/mod/
+*.exe
+*.dll
+names.txt
+# models and game files never belong here
+*.vrm
+*.glb
+*.fbx
+*.blend
+*.character
+*.rpf
+*.zip
+target/

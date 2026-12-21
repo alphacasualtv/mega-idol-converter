@@ -1,0 +1,364 @@
+"""Make a .character file: a new person for the game, with a model, skeleton and images of their own. Nobody in the game
+is replaced. Dropped into VODKA's mods\\Custom Characters, it is loaded when the game starts (loader/). The importer's
+"Save as new character" runs this; it also works by hand. Needs Pillow (so no -I).
+
+    python make.py <character.glb, as the importer exports it> --name "Spider-Man" --out Spider-Man.character
+    python make.py <character.glb> --name "Spider-Man" --to-game [--replace]     into mods\\Custom Characters
+                                                        [--folder DIR]           or into this folder instead
+    python make.py --installed --name "Spider-Man" --out ...     from the character that install.py put in the game
+    python make.py --shelf --name "Optimus Prime" --out ...      from the one it keeps on the shelf
+
+Writes one JSON object per line, as tools/zdd/install.py does. The game's files are only read. The model is built as for
+Jason (tools/zdd/build.py), then renamed: the piece, the skeleton, the outfit and the images get names made from the
+character's id, which is the name in small letters. loader/src/character.rs says how the file is laid out.
+"""
+import argparse
+import hashlib
+import json
+import msvcrt
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
+sys.path[:0] = [HERE, os.path.join(ROOT, "tools", "zdd")]
+import install  # noqa: E402
+import outfit  # noqa: E402
+import store  # noqa: E402
+from hashes import joaat, name64  # noqa: E402
+from install import GAME, Stop, at, say, tool  # noqa: E402
+
+FORMAT = 1
+CARVE = os.path.join(ROOT, "external", "vicerpf-carve", "target", "release", "vicerpf.exe")  # the copy that can carve
+LOADER = os.path.join(HERE, "loader", "target", "release", "CustomCharacters.exe")
+STARTER = os.path.join(ROOT, "build", "Release", "CustomCharacters.dll")  # runs LOADER before the game starts
+MODS = os.path.join(install.SET["vodka"], "mods")
+FOLDER = os.path.join(MODS, "Custom Characters")
+BUILD = install.BUILD
+PIECE = "player_story000_01_pantswork_mr1_000_regular_mw_long_full"  # what build.py writes the model as
+BODY = "ambient_malebodyalien"  # and the skeleton (skeleton.SPARE)
+LIKE = "cs_lance_the_dancer"  # the man whose outfit the new one's is made from
+COLOUR, NORMAL = 0x120D713E5B4BC26B, 0xF912FFB0FEC5CCD3  # the two images build.py replaces (wardrobe.py)
+MODELS = "packs.rpf/packs/base/models/metapeds_player.rpf"
+BODIES = "packs.rpf/packs/base/models/metaped_fragments.rpf"
+KITS = "packs.rpf/packs/base/data/character_kits_streamed.rpf"
+UI = "data/ttdb/ui/platform.ttpf"  # the game's smallest store: the images are packed in a copy of it
+ENDS = ("", "+hi", "+lo")
+
+
+def make_id(name):
+    """spider_man from Spider-Man. A name with no letters or digits the game's names can hold gets a number."""
+    import unicodedata
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    out = re.sub(r"[^a-z0-9]+", "_", plain).strip("_")
+    if len(out) > 32:
+        out = out[:23].rstrip("_") + f"_{joaat(out):08x}"
+    return out or f"c{joaat(name):08x}"
+
+
+def body_name(cid):
+    """The skeleton file holds its own name as text, so it is as long as the game's (the loader makes the same one)."""
+    out = f"csw_{cid}________"[:12] + f"_{joaat(cid):08x}"
+    assert len(out) == len(BODY)
+    return out
+
+
+def run(args, names, cwd=GAME):
+    p = subprocess.run([CARVE, "--exe", os.path.join(GAME, "game_scarlett_master.exe"), *args], cwd=cwd, capture_output=True,
+                       creationflags=install.QUIET, env={**os.environ, "VICERPF_NAMES": names})
+    if p.returncode:
+        raise Stop(f"The archive tool stopped ({' '.join(args[:2])}): {p.stderr.decode(errors='replace').strip()[-300:]}")
+    return p.stdout
+
+
+def parts(data):
+    """A sized resource file's two blocks."""
+    magic, one, virt, phys = struct.unpack_from("<4sIII", data)
+    if magic != b"VRES" or one != 1 or len(data) != 16 + virt + phys:
+        raise Stop("A built model file isn't as expected.")
+    return data[:16], data[16:16 + virt], data[16 + virt:]
+
+
+def rename_piece(data, new):
+    """A piece's file holds its name once, as a number."""
+    head, virt, phys = parts(data)
+    old = struct.pack("<I", joaat(PIECE))
+    if virt.count(old) != 1 or virt.find(old) % 4:
+        raise Stop("The built model doesn't hold its name where it's expected.")
+    return head + virt.replace(old, struct.pack("<I", joaat(new))) + phys
+
+
+def rename_body(data, new):
+    """And a skeleton's twice, as text."""
+    head, virt, phys = parts(data)
+    if virt.count(BODY.encode()) != 2:
+        raise Stop("The built skeleton doesn't hold its name where it's expected.")
+    return head + virt.replace(BODY.encode(), new.encode()) + phys
+
+
+def from_glb(glb):
+    """Build the model for Jason's place, as install.py does. Returns (its files' folder, colour image, normal image, height)."""
+    info = install.model_info(glb)
+    if info.get("target") != "male":
+        raise Stop("New characters need the male skeleton so far. Set Game skeleton to male and save again." if info.get("target") else
+                   "Open this file in the importer and save it from there.")
+    atlas, mod = os.path.join(BUILD, "atlas"), os.path.join(BUILD, "mod")
+    say(step="textures", text="Combining the textures")
+    tool([os.path.join(ROOT, "tools", "zdd", "atlas.py"), os.path.abspath(glb), atlas])
+    say(step="model", text="Building the game's model files")
+    tool([os.path.join(ROOT, "tools", "zdd", "build.py"), "--textures", atlas, "--target", "jason", "--into", "jeans", "--game", GAME,
+          "--mod", mod, "--vicerpf", install.VICERPF, "--own-skeleton", "--body"], isolated=True)
+    images = [os.path.join(at(mod, install.STORE), f"{k:016x}.png") for k in (COLOUR, NORMAL)]
+    return mod, images, info.get("height")
+
+
+def from_archives(root, names):
+    """The same files, read back from a character that is installed already."""
+    from writer import sized
+    mod, images = os.path.join(BUILD, "mod"), []
+    say(step="model", text="Reading the character's files")
+    for archive, files in ((MODELS, [f"{PIECE}{e}.zdd" for e in ENDS]), (BODIES, [f"{BODY}.zft"])):
+        have = {f"{e['name']}.{e['type']}": e for e in map(json.loads, run(["--json", "ls", archive], names, root).splitlines())}
+        os.makedirs(at(mod, archive))
+        for f in files:
+            data, virt = run(["cat", f"{archive}/{f}"], names, root), have[f]["virtual"]
+            with open(os.path.join(at(mod, archive), f), "wb") as out:
+                out.write(sized(data[:virt], data[virt:]))
+    for key in (COLOUR, NORMAL):
+        to = os.path.join(BUILD, f"{key:016x}")
+        run(["convert", "-o", to, f"{install.STORE}/{key:016x}"], names, root)
+        images += [os.path.join(d, f) for d, _, fs in os.walk(to) for f in fs]
+    return mod, images, None
+
+
+def pack(names, what, source, entries, contents):
+    """An archive WHAT with copies of SOURCE's ENTRIES [(old, new)] that hold CONTENTS {new: bytes}."""
+    st, mod, out = (os.path.join(BUILD, f"{what}_{k}") for k in ("game", "mod", "out"))
+    os.makedirs(st)
+    os.makedirs(os.path.join(mod, f"{what}.rpf"))
+    run(["carve", source, *[f"{a}={b}" for a, b in entries], "-o", os.path.join(st, f"{what}.rpf")], names)
+    for f, data in contents.items():
+        with open(os.path.join(mod, f"{what}.rpf", f), "wb") as o:
+            o.write(data)
+    run(["mod", "pack", st, mod, "-o", out], names)
+    path = os.path.join(out, f"{what}.rpf")
+    for f, data in contents.items():
+        if f.endswith((".zdd", ".zft")) and run(["cat", f"{what}.rpf/{f}"], names, out) != data[16:]:
+            raise Stop(f"{f} didn't come back from the packed file as it was built")
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def image(path, key):
+    """One of a store's images as the loader takes it (loader/src/store.rs)."""
+    desc, chunks, data, pages = store.take(path, key)
+    return b"IMG1" + struct.pack("<4I3I", *desc, pages, len(chunks), 0) + b"".join(struct.pack("<4Q", *c) for c in chunks) + data
+
+
+def pack_images(names, cid, images):
+    """The two pictures in the game's own compression, packed in a small copy of one of its stores."""
+    st, mods, done = (os.path.join(BUILD, f"images_{k}") for k in ("game", "mod", "out"))
+    os.makedirs(os.path.dirname(at(st, UI)))
+    os.makedirs(at(mods, UI))
+    keys = {k: name64(f"csw_{cid}_{k}") for k in ("colour", "normal")}
+    store.grow(at(GAME, UI), at(st, UI), [(at(GAME, install.STORE), old, keys[k]) for old, k in ((COLOUR, "colour"), (NORMAL, "normal"))])
+    for path, k in zip(images, keys.values()):
+        shutil.copy(path, os.path.join(at(mods, UI), f"{k:016x}.png"))
+    run(["mod", "pack", st, mods, "-o", done], names)
+    return {k: image(at(done, UI), key) for k, key in keys.items()}
+
+
+def make(source, name, out):
+    from PIL import Image
+    missing = install.problems()
+    if missing:
+        raise Stop(missing[0]["text"])
+    for tool_, what in ((CARVE, "the archive tool for new characters"), (LOADER, "the loader"), (STARTER, "the loader's starter")):
+        if not os.path.isfile(tool_):
+            raise Stop(f"Part of VicePeds is missing, {what}: {tool_}")
+    cid = make_id(name)
+    ped, piece, body = f"csw_{cid}_10", f"csw_{cid}_piece", body_name(cid)
+    install.clear(BUILD)
+    os.makedirs(BUILD)
+    try:
+        names = os.path.join(BUILD, "names.txt")
+        shutil.copy(install.NAMES, names)
+        with open(names, "a", encoding="utf-8") as f:
+            f.write("\n".join(["", *[p + e for p in (PIECE, piece) for e in ENDS], BODY, body, LIKE, ped, ""]))
+        if source in ("installed", "shelf"):
+            entry = install.load()[source]
+            root = install.RPF if source == "installed" else install.SHELF
+            if not install.whole(entry, root):
+                raise Stop("There is no character from VicePeds there.")
+            if not entry["name"].endswith(install.OWN):
+                raise Stop("That character was reshaped to fit Jason. Save it from the importer instead.")
+            mod, images, _ = from_archives(root, names)
+            height = entry.get("height")
+        else:
+            mod, images, height = from_glb(source)
+
+        say(step="pack", text="Packing the character")
+
+        def built(archive, f):
+            with open(os.path.join(at(mod, archive), f), "rb") as o:
+                return o.read()
+        blobs = {"model": pack(names, "model", MODELS, [(f"{PIECE}{e}.zdd", f"{piece}{e}.zdd") for e in ENDS],
+                               {f"{piece}{e}.zdd": rename_piece(built(MODELS, f"{PIECE}{e}.zdd"), piece) for e in ENDS}),
+                 "body": pack(names, "body", BODIES, [(f"{BODY}.zft", f"{body}.zft")], {f"{body}.zft": rename_body(built(BODIES, f"{BODY}.zft"), body)})}
+        like = os.path.join(BUILD, "like")
+        run(["convert", "-o", like, f"{KITS}/{LIKE}.zkit"], names)
+        xml = next(os.path.join(d, f) for d, _, fs in os.walk(like) for f in fs)
+        mine = os.path.join(BUILD, "outfit.xml")
+        outfit.main(xml, mine, ped, piece, f"csw_{cid}_colour", f"csw_{cid}_normal")
+        with open(mine, "rb") as f:
+            blobs["outfit"] = pack(names, "outfit", KITS, [(f"{LIKE}.zkit", f"{ped}.zkit")], {f"{ped}.zkit.xml": f.read()})
+
+        if source in ("installed", "shelf"):  # compressed already: as they are
+            for old, k in ((COLOUR, "colour"), (NORMAL, "normal")):
+                blobs[k] = image(at(root, install.STORE), old)
+        else:
+            blobs.update(pack_images(names, cid, images))
+        with Image.open(images[0]) as im:
+            mean = [round(x) for x in im.convert("RGB").resize((1, 1), Image.BOX).getpixel((0, 0))]
+
+        about, data = {"id": cid, "name": name, "height": height, "mean": mean, "made": time.strftime("%Y-%m-%d"), "parts": {}}, bytearray()
+        for k, b in blobs.items():
+            data += bytes(-len(data) % 16)
+            about["parts"][k] = [len(data), len(b), hashlib.sha256(b).hexdigest()]
+            data += b
+        head = json.dumps(about, ensure_ascii=False).encode()
+        head = b"GTA6CHAR" + struct.pack("<II", FORMAT, len(head)) + head
+        tmp = os.path.join(BUILD, "done.character")
+        with open(tmp, "wb") as f:
+            f.write(head + bytes(-len(head) % 16) + data)
+        say(step="check", text="Reading everything back to check it")
+        p = subprocess.run([LOADER, "check", "--game", GAME, tmp], capture_output=True, creationflags=install.QUIET)
+        if p.returncode:
+            raise Stop("The character file didn't pass the check: " + (p.stdout + p.stderr).decode(errors="replace").strip()[-300:])
+        os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+        shutil.copyfile(tmp, out + ".part")
+        os.replace(out + ".part", out)
+        return {"file": os.path.abspath(out), "id": cid, "name": name, "key": f"{name64(ped):016x}", "size": os.path.getsize(out)}
+    finally:
+        try:
+            install.clear(BUILD)
+        except OSError:
+            pass  # cleared the next time
+
+
+def about(path):
+    """A .character file's description, or {} when it isn't one."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(16)
+            if head[:8] != b"GTA6CHAR":
+                return {}
+            return json.loads(f.read(min(struct.unpack_from("<I", head, 12)[0], 1 << 20)))
+    except (OSError, ValueError, struct.error):
+        return {}
+
+
+def place(name, replace):
+    """Where the character goes in the game's folder: over the one with the same id, when there is one."""
+    cid = make_id(name)
+    old = [f for f in (os.listdir(FOLDER) if os.path.isdir(FOLDER) else []) if f.lower().endswith(".character")]
+    same = next((f for f in old if about(os.path.join(FOLDER, f)).get("id") == cid), None)
+    if same and not replace:
+        say(error=f"{same} is in the Custom Characters folder already.", exists=same)
+        return None
+    plain = " ".join(re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", name).split()).strip(" .") or cid
+    if re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", plain):
+        plain += " character"
+    return os.path.join(FOLDER, same or plain + ".character")
+
+
+def same_file(a, b):
+    try:
+        with open(a, "rb") as f, open(b, "rb") as g:
+            return f.read() == g.read()
+    except OSError:
+        return False
+
+
+def place_loader():
+    """Put the loader in VODKA's mods folder when it isn't there or is another version. Returns whether it's in place."""
+    for src, dst in ((LOADER, os.path.join(FOLDER, "loader", os.path.basename(LOADER))), (STARTER, os.path.join(MODS, os.path.basename(STARTER)))):
+        if same_file(src, dst):
+            continue
+        try:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(src, dst + ".new")
+            os.replace(dst + ".new", dst)
+        except OSError:  # the game is open and uses it
+            if os.path.exists(dst + ".new"):
+                os.remove(dst + ".new")
+            return False
+    return install.place_mod_loader(MODS)
+
+
+def use_folder(folder):
+    """Characters go in FOLDER. The game sees them, with the loader in place, when it's Custom Characters in a mods folder."""
+    global FOLDER, MODS
+    FOLDER = os.path.abspath(folder)
+    up = os.path.dirname(FOLDER)
+    MODS = up if os.path.basename(FOLDER).lower() == "custom characters" and os.path.isfile(os.path.join(up, "ViceHook.dll")) else None
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("glb", nargs="?")
+    ap.add_argument("--installed", action="store_true")
+    ap.add_argument("--shelf", action="store_true")
+    ap.add_argument("--name", required=True)
+    ap.add_argument("--out")
+    ap.add_argument("--to-game", action="store_true")
+    ap.add_argument("--replace", action="store_true")
+    ap.add_argument("--folder")
+    a = ap.parse_args()
+    if bool(a.glb) + a.installed + a.shelf != 1:
+        ap.error("give one of: a .glb, --installed, --shelf")
+    if bool(a.out) == a.to_game:
+        ap.error("give one of: --out, --to-game")
+    if a.folder and not a.to_game:
+        ap.error("--folder goes with --to-game")
+    if a.folder:
+        use_folder(a.folder)
+    name = " ".join(a.name.split())[:60]
+    os.makedirs(install.WORK, exist_ok=True)
+    lock = open(os.path.join(install.WORK, "lock"), "a")
+    try:
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            raise Stop("Another install is still running.")
+        if not name:
+            raise Stop("Give the character a name.")
+        if a.to_game and MODS and not os.path.isdir(MODS):
+            raise Stop(f"VODKA isn't at {install.SET['vodka']}.")
+        out = place(name, a.replace) if a.to_game else a.out
+        if not out:
+            return 1
+        done = make("installed" if a.installed else "shelf" if a.shelf else a.glb, name, out)
+        if a.to_game:
+            done.update(in_game=bool(MODS), loader=bool(MODS) and place_loader(), running=install.running())
+        say(done="character", **done)
+    except Stop as e:
+        say(error=str(e))
+        return 1
+    except Exception as e:  # noqa: BLE001  say it, and keep the details
+        import traceback
+        details = os.path.join(install.WORK, "last_error.txt")
+        with open(details, "w", encoding="utf-8") as f:
+            traceback.print_exc(file=f)
+        say(error=f"Something went wrong ({type(e).__name__}: {e}). Details: {details}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
